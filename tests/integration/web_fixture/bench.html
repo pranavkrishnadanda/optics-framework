@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Locate benchmark</title></head>
+<body style="margin:24px;font-family:sans-serif">
+  <p id="status">idle</p>
+  <button id="pay" onclick="hit('pay')">Pay now</button>
+  <p><canvas id="total" width="300" height="80" onclick="hit('total')"></canvas></p>
+  <svg id="icon" width="64" height="64" onclick="hit('icon')" role="img" aria-label="Bench icon">
+    <rect width="64" height="64" fill="#f6a400"/>
+    <polygon points="12,52 32,10 52,52" fill="#111"/>
+    <circle cx="32" cy="40" r="7" fill="#fff"/>
+  </svg>
+  <script>
+    function hit(name) { document.getElementById('status').textContent = 'hit ' + name; }
+    const ctx = document.getElementById('total').getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 300, 80);
+    ctx.fillStyle = '#000'; ctx.font = '32px sans-serif'; ctx.fillText('Canvas Total', 16, 52);
+  </script>
+</body>
+</html>

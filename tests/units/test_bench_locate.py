@@ -75,3 +75,38 @@ def test_summarize_total_sums_each_repeat():
     total = next(r for r in bench.summarize(samples) if r.strategy == "TOTAL")
 
     assert (total.n, total.p50, total.p95) == (2, 4.0, 5.0)
+
+
+def test_main_stops_without_a_table_when_a_run_fails(monkeypatch, tmp_path):
+    monkeypatch.setattr(bench, "make_icon", lambda path: path.write_bytes(b"png"))
+    monkeypatch.setattr(bench, "run_project", lambda folder, use_printer: False)
+    out = tmp_path / "results.md"
+
+    code = bench.main(["--repeats", "1", "--timeout-ms", "100", "--out", str(out), "--work", str(tmp_path / "w")])
+
+    assert code == 1
+    assert not out.exists()
+
+
+def test_build_project_writes_one_press_step_and_the_vision_engines(tmp_path):
+    project = bench.build_project(tmp_path, "pixel_text", timeout_ms=3000, captures=False)
+
+    config = (project / "config.yaml").read_text()
+    assert "element_timeout_ms: 3000" in config
+    assert "rapidocr" in config
+    assert "templatematch" in config
+    assert "save_captures: false" in config
+    assert "Journey,Press Element,Canvas Total" in (project / "modules" / "modules.csv").read_text()
+
+
+def test_record_names_the_source_so_two_sources_stay_apart(clock):
+    class PlaywrightPageSource:
+        pass
+
+    strategy = _strategy(clock, None)
+    strategy.element_source = PlaywrightPageSource()
+    samples = []
+    with bench.record(samples, "pixel_text", 0):
+        strategies._run_locate(strategy, "x", 0, None)
+
+    assert samples[0].strategy == "Fake(PlaywrightPageSource)"

@@ -5,13 +5,51 @@ so no product code changes.
 """
 from __future__ import annotations
 
+import argparse
 import math
+import platform
+import resource
+import sys
+import tempfile
 import time
 from collections import defaultdict
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Iterator, Literal, NamedTuple
 
 from optics_framework.common import strategies
+from optics_framework.helper.execute import run_project
+
+PAGE = Path(__file__).resolve().parents[1] / "tests" / "integration" / "web_fixture" / "bench.html"
+ICON = "bench_icon.png"
+KINDS = {
+    "xpath": "//button[@id='pay']",
+    "dom_text": "Pay now",
+    "pixel_text": "Canvas Total",
+    "image": ICON,
+}
+CONFIG = """\
+driver_sources:
+  - playwright:
+      enabled: true
+      capabilities:
+        headless: true
+        element_timeout_ms: {timeout_ms}
+elements_sources:
+  - playwright_find_element:
+      enabled: true
+  - playwright_page_source:
+      enabled: true
+  - playwright_screenshot:
+      enabled: true
+text_detection:
+  - rapidocr:
+      enabled: true
+image_detection:
+  - templatematch:
+      enabled: true
+save_captures: {captures}
+"""
 
 
 class Sample(NamedTuple):
@@ -32,6 +70,13 @@ class Row(NamedTuple):
     spread: float
 
 
+def _label(strategy) -> str:
+    # One strategy class runs once per element source, so the source keeps their rows apart.
+    source = getattr(strategy, "element_source", None)
+    name = type(strategy).__name__
+    return f"{name}({type(source).__name__})" if source is not None else name
+
+
 @contextmanager
 def record(samples: list[Sample], kind: str, repeat: int) -> Iterator[None]:
     original = strategies._run_locate
@@ -44,7 +89,7 @@ def record(samples: list[Sample], kind: str, repeat: int) -> Iterator[None]:
             outcome = "miss" if result is None else "hit"
             return result
         finally:
-            samples.append(Sample(kind, repeat, type(strategy).__name__, outcome, time.perf_counter() - start))
+            samples.append(Sample(kind, repeat, _label(strategy), outcome, time.perf_counter() - start))
 
     strategies._run_locate = timed
     try:
@@ -77,3 +122,96 @@ def summarize(samples: list[Sample]) -> list[Row]:
                 rows.append(_row(kind, strategy, [s.seconds for s in group], sum(s.outcome == "hit" for s in group)))
         rows.append(_row(kind, "TOTAL", list(totals[kind].values()), 0))
     return rows
+
+
+def make_icon(path: Path) -> None:
+    """Crop the page's icon from a real screenshot, so templatematch sees the same pixels."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(PAGE.as_uri())
+        page.locator("#icon").screenshot(path=str(path))
+        browser.close()
+
+
+def build_project(tmp: Path, kind: str, timeout_ms: int, captures: bool) -> Path:
+    project = tmp / kind
+    files = {
+        "config.yaml": CONFIG.format(timeout_ms=timeout_ms, captures=str(captures).lower()),
+        "test_cases/test_cases.csv": "test_case,test_step\nSuite Setup,Open Page\nLocate,Journey\nSuite Teardown,Close Page\n",
+        "modules/modules.csv": (
+            "module_name,module_step,param_1,param_2\n"
+            f"Open Page,Launch App,{PAGE.as_uri()}\n"
+            f"Journey,Press Element,{KINDS[kind]}\n"
+            "Close Page,Close And Terminate App\n"
+        ),
+        "test_data/elements.csv": "Element_Name,Element_ID\npay_button,//button[@id='pay']\n",
+    }
+    for name, content in files.items():
+        path = project / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    return project
+
+
+def _cpu_seconds() -> float:
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    return usage.ru_utime + usage.ru_stime
+
+
+def _table(rows: list[Row], cpu: dict[str, list[float]]) -> str:
+    lines = [
+        "| kind | strategy | n | hits | p50 s | p95 s | spread | CPU s/run (p50) |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        cpu_cell = f"{_percentile(cpu[r.kind], 50):.2f}" if r.strategy == "TOTAL" else ""
+        lines.append(
+            f"| {r.kind} | {r.strategy} | {r.n} | {r.hits} | {r.p50:.2f} | {r.p95:.2f} | {r.spread:.0%} | {cpu_cell} |"
+        )
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--timeout-ms", type=int, default=10000)
+    parser.add_argument("--no-captures", action="store_true")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--work", type=Path, default=None, help="where the throwaway projects go")
+    args = parser.parse_args(argv)
+    work = args.work or Path(tempfile.mkdtemp(prefix="bench_locate_"))
+    captures = not args.no_captures
+
+    samples: list[Sample] = []
+    cpu: dict[str, list[float]] = defaultdict(list)
+    for kind in KINDS:
+        project = build_project(work, kind, args.timeout_ms, captures)
+        if kind == "image":
+            make_icon(project / ICON)
+        for repeat in range(args.repeats):
+            before = _cpu_seconds()
+            with record(samples, kind, repeat):
+                passed = run_project(str(project), use_printer=False)
+            if not passed:
+                print(f"{kind}: run {repeat} failed; see {project}", file=sys.stderr)
+                return 1
+            cpu[kind].append(_cpu_seconds() - before)
+
+    # ru_maxrss is bytes on macOS and KiB on Linux.
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+    header = (
+        f"timeout {args.timeout_ms} ms · captures {'on' if captures else 'off'} · OCR rapidocr · image templatematch · "
+        f"{args.repeats} repeats · peak RSS {peak / 2**20:.0f} MB · Python {platform.python_version()} · {platform.platform()}"
+    )
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open("a", encoding="utf-8") as f:
+        f.write(f"\n### {header}\n\n{_table(summarize(samples), cpu)}\n")
+    print(args.out.read_text(encoding="utf-8"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
