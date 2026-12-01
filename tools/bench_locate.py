@@ -29,6 +29,7 @@ KINDS = {
     "dom_text": "Pay now",
     "pixel_text": "Canvas Total",
     "image": ICON,
+    "pixel_text_busy": "Canvas Total",  # same text on a page with a spinner, so no two frames are equal
 }
 CONFIG = """\
 driver_sources:
@@ -140,11 +141,12 @@ def summarize(samples: list[Sample]) -> list[Row]:
         if s.strategy != STEP:
             totals[s.kind][s.repeat] += s.seconds
     rows = []
-    for kind in sorted(totals):
+    for kind in sorted({s.kind for s in samples}):
         for (k, strategy), group in sorted(by_strategy.items()):
             if k == kind:
                 rows.append(_row(kind, strategy, [s.seconds for s in group], sum(s.outcome == "hit" for s in group)))
-        rows.append(_row(kind, "TOTAL", list(totals[kind].values()), 0))
+        if kind in totals:
+            rows.append(_row(kind, "TOTAL", list(totals[kind].values()), 0))
     return rows
 
 
@@ -162,12 +164,13 @@ def make_icon(path: Path) -> None:
 
 def build_project(tmp: Path, kind: str, timeout_ms: int, captures: bool) -> Path:
     project = tmp / kind
+    url = PAGE.as_uri() + ("?busy" if kind.endswith("_busy") else "")
     files = {
         "config.yaml": CONFIG.format(timeout_ms=timeout_ms, captures=str(captures).lower()),
         "test_cases/test_cases.csv": "test_case,test_step\nSuite Setup,Open Page\nLocate,Journey\nSuite Teardown,Close Page\n",
         "modules/modules.csv": (
             "module_name,module_step,param_1,param_2\n"
-            f"Open Page,Launch App,{PAGE.as_uri()}\n"
+            f"Open Page,Launch App,{url}\n"
             f"Journey,Press Element,{KINDS[kind]}\n"
             f"Journey,Press Element,{KINDS[kind]}\n"
             "Close Page,Close And Terminate App\n"
@@ -205,6 +208,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--timeout-ms", type=int, default=10000)
     parser.add_argument("--no-captures", action="store_true")
+    parser.add_argument("--kinds", nargs="+", choices=list(KINDS), default=list(KINDS))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--work", type=Path, default=None, help="where the throwaway projects go")
     args = parser.parse_args(argv)
@@ -213,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
 
     samples: list[Sample] = []
     cpu: dict[str, list[float]] = defaultdict(list)
-    for kind in KINDS:
+    for kind in args.kinds:
         project = build_project(work, kind, args.timeout_ms, captures)
         if kind == "image":
             make_icon(project / ICON)

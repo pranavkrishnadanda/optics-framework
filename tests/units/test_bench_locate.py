@@ -152,3 +152,30 @@ def test_main_fails_when_a_run_passes_but_records_nothing(monkeypatch, tmp_path)
 
     assert code == 1
     assert not out.exists()
+
+
+def test_busy_kind_opens_the_page_with_a_spinner(tmp_path):
+    project = bench.build_project(tmp_path, "pixel_text_busy", timeout_ms=3000, captures=False)
+
+    modules = (project / "modules" / "modules.csv").read_text()
+    assert "bench.html?busy" in modules
+    assert modules.count("Journey,Press Element,Canvas Total") == 2
+
+
+def test_main_runs_only_the_kinds_asked_for(monkeypatch, tmp_path):
+    ran = []
+
+    def fake_run(folder, use_printer):
+        ran.append(Path(folder).name)
+        ActionKeyword._locate_and_act(object(), "x", "press_element", None)
+        return True
+
+    monkeypatch.setattr(ActionKeyword, "_locate_and_act", lambda self, *a, **k: None)
+    monkeypatch.setattr(bench, "run_project", fake_run)
+    out = tmp_path / "results.md"
+
+    code = bench.main(["--repeats", "1", "--kinds", "pixel_text_busy", "--out", str(out), "--work", str(tmp_path / "w")])
+
+    assert code == 0
+    assert ran == ["pixel_text_busy"]
+    assert "pixel_text_busy#1 | STEP" in out.read_text()

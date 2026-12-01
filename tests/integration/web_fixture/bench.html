@@ -15,6 +15,12 @@
     const ctx = document.getElementById('total').getContext('2d');
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 300, 80);
     ctx.fillStyle = '#000'; ctx.font = '32px sans-serif'; ctx.fillText('Canvas Total', 16, 52);
+    if (location.search.includes('busy')) {  // a spinner, like a loading page: the screen never holds still
+      const spin = document.createElement('div');
+      spin.style.cssText = 'width:24px;height:24px;border:4px solid #ccc;border-top-color:#06c;border-radius:50%;animation:spin .8s linear infinite';
+      document.head.insertAdjacentHTML('beforeend', '<style>@keyframes spin{to{transform:rotate(360deg)}}</style>');
+      document.body.prepend(spin);
+    }
   </script>
 </body>
 </html>
