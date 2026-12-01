@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import optics_framework.common.strategies as strategies
+from optics_framework.api.action_keyword import ActionKeyword
 
 pytestmark = pytest.mark.white_box
 
@@ -88,7 +89,7 @@ def test_main_stops_without_a_table_when_a_run_fails(monkeypatch, tmp_path):
     assert not out.exists()
 
 
-def test_build_project_writes_one_press_step_and_the_vision_engines(tmp_path):
+def test_build_project_writes_two_press_steps_and_the_vision_engines(tmp_path):
     project = bench.build_project(tmp_path, "pixel_text", timeout_ms=3000, captures=False)
 
     config = (project / "config.yaml").read_text()
@@ -96,7 +97,7 @@ def test_build_project_writes_one_press_step_and_the_vision_engines(tmp_path):
     assert "rapidocr" in config
     assert "templatematch" in config
     assert "save_captures: false" in config
-    assert "Journey,Press Element,Canvas Total" in (project / "modules" / "modules.csv").read_text()
+    assert (project / "modules" / "modules.csv").read_text().count("Journey,Press Element,Canvas Total") == 2
 
 
 def test_record_names_the_source_so_two_sources_stay_apart(clock):
@@ -110,3 +111,44 @@ def test_record_names_the_source_so_two_sources_stay_apart(clock):
         strategies._run_locate(strategy, "x", 0, None)
 
     assert samples[0].strategy == "Fake(PlaywrightPageSource)"
+
+
+def test_record_times_each_whole_step_and_labels_cold_then_warm(clock, monkeypatch):
+    def fake_step(self, element, *args, **kwargs):
+        strategies._run_locate(_strategy(clock, (1, 2)), element, 0, None)
+        clock.now += 0.01  # the act, outside any strategy
+
+    monkeypatch.setattr(ActionKeyword, "_locate_and_act", fake_step)
+    samples = []
+    with bench.record(samples, "pixel_text", 0):
+        ActionKeyword._locate_and_act(object(), "x", "press_element", None)
+        ActionKeyword._locate_and_act(object(), "x", "press_element", None)
+
+    steps = [s for s in samples if s.strategy == "STEP"]
+    assert [s.kind for s in steps] == ["pixel_text#1", "pixel_text#2"]
+    assert all(s.seconds == pytest.approx(0.06) for s in steps)
+    assert [s.kind for s in samples if s.strategy == "Fake"] == ["pixel_text#1", "pixel_text#2"]
+    assert ActionKeyword._locate_and_act is fake_step
+
+
+def test_summarize_total_leaves_out_whole_step_rows():
+    samples = [
+        bench.Sample("k#1", 0, "TextDetectionStrategy", "hit", 1.0),
+        bench.Sample("k#1", 0, "STEP", "hit", 1.5),
+    ]
+
+    rows = {r.strategy: r for r in bench.summarize(samples)}
+
+    assert rows["TOTAL"].p50 == 1.0
+    assert rows["STEP"].p50 == 1.5
+
+
+def test_main_fails_when_a_run_passes_but_records_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr(bench, "make_icon", lambda path: path.write_bytes(b"png"))
+    monkeypatch.setattr(bench, "run_project", lambda folder, use_printer: True)
+    out = tmp_path / "results.md"
+
+    code = bench.main(["--repeats", "1", "--timeout-ms", "100", "--out", str(out), "--work", str(tmp_path / "w")])
+
+    assert code == 1
+    assert not out.exists()

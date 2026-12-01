@@ -17,11 +17,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Literal, NamedTuple
 
+from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.common import strategies
 from optics_framework.helper.execute import run_project
 
 PAGE = Path(__file__).resolve().parents[1] / "tests" / "integration" / "web_fixture" / "bench.html"
 ICON = "bench_icon.png"
+STEP = "STEP"
 KINDS = {
     "xpath": "//button[@id='pay']",
     "dom_text": "Pay now",
@@ -79,23 +81,44 @@ def _label(strategy) -> str:
 
 @contextmanager
 def record(samples: list[Sample], kind: str, repeat: int) -> Iterator[None]:
-    original = strategies._run_locate
+    """Time each strategy call and each whole step (locate + act). Step N's samples are labelled ``kind#N``,
+    so the first step, which also loads the OCR model, stays apart from the warm ones."""
+    original_locate = strategies._run_locate
+    original_step = ActionKeyword._locate_and_act
+    step = 0
 
-    def timed(strategy, element, index, aoi):
+    def label() -> str:
+        return f"{kind}#{step}" if step else kind
+
+    def timed_locate(strategy, element, index, aoi):
         start = time.perf_counter()
         outcome = "error"
         try:
-            result = original(strategy, element, index, aoi)
+            result = original_locate(strategy, element, index, aoi)
             outcome = "miss" if result is None else "hit"
             return result
         finally:
-            samples.append(Sample(kind, repeat, _label(strategy), outcome, time.perf_counter() - start))
+            samples.append(Sample(label(), repeat, _label(strategy), outcome, time.perf_counter() - start))
 
-    strategies._run_locate = timed
+    def timed_step(self, *args, **kwargs):
+        nonlocal step
+        step += 1
+        start = time.perf_counter()
+        outcome = "error"
+        try:
+            result = original_step(self, *args, **kwargs)
+            outcome = "hit"
+            return result
+        finally:
+            samples.append(Sample(label(), repeat, STEP, outcome, time.perf_counter() - start))
+
+    strategies._run_locate = timed_locate
+    ActionKeyword._locate_and_act = timed_step
     try:
         yield
     finally:
-        strategies._run_locate = original
+        strategies._run_locate = original_locate
+        ActionKeyword._locate_and_act = original_step
 
 
 def _percentile(values: list[float], p: float) -> float:
@@ -114,7 +137,8 @@ def summarize(samples: list[Sample]) -> list[Row]:
     totals: dict[str, dict[int, float]] = defaultdict(lambda: defaultdict(float))
     for s in samples:
         by_strategy[(s.kind, s.strategy)].append(s)
-        totals[s.kind][s.repeat] += s.seconds
+        if s.strategy != STEP:
+            totals[s.kind][s.repeat] += s.seconds
     rows = []
     for kind in sorted(totals):
         for (k, strategy), group in sorted(by_strategy.items()):
@@ -145,6 +169,7 @@ def build_project(tmp: Path, kind: str, timeout_ms: int, captures: bool) -> Path
             "module_name,module_step,param_1,param_2\n"
             f"Open Page,Launch App,{PAGE.as_uri()}\n"
             f"Journey,Press Element,{KINDS[kind]}\n"
+            f"Journey,Press Element,{KINDS[kind]}\n"
             "Close Page,Close And Terminate App\n"
         ),
         "test_data/elements.csv": "Element_Name,Element_ID\npay_button,//button[@id='pay']\n",
@@ -163,14 +188,15 @@ def _cpu_seconds() -> float:
 
 def _table(rows: list[Row], cpu: dict[str, list[float]]) -> str:
     lines = [
-        "| kind | strategy | n | hits | p50 s | p95 s | spread | CPU s/run (p50) |",
-        "|---|---|---|---|---|---|---|---|",
+        "| kind#step | strategy | n | hits | p50 s | p95 s | spread |",
+        "|---|---|---|---|---|---|---|",
     ]
     for r in rows:
-        cpu_cell = f"{_percentile(cpu[r.kind], 50):.2f}" if r.strategy == "TOTAL" else ""
         lines.append(
-            f"| {r.kind} | {r.strategy} | {r.n} | {r.hits} | {r.p50:.2f} | {r.p95:.2f} | {r.spread:.0%} | {cpu_cell} |"
+            f"| {r.kind} | {r.strategy} | {r.n} | {r.hits} | {r.p50:.3f} | {r.p95:.3f} | {r.spread:.0%} |"
         )
+    per_run = ", ".join(f"{kind} {_percentile(values, 50):.2f} s" for kind, values in cpu.items())
+    lines.append(f"\nPython-process CPU per run, p50 (whole session incl. OCR model load; excludes Chromium): {per_run}")
     return "\n".join(lines)
 
 
@@ -198,13 +224,16 @@ def main(argv: list[str] | None = None) -> int:
             if not passed:
                 print(f"{kind}: run {repeat} failed; see {project}", file=sys.stderr)
                 return 1
+            if not any(s.repeat == repeat and s.kind.startswith(f"{kind}#") for s in samples):
+                print(f"{kind}: run {repeat} passed but timed no step; see {project}", file=sys.stderr)
+                return 1
             cpu[kind].append(_cpu_seconds() - before)
 
     # ru_maxrss is bytes on macOS and KiB on Linux.
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
     header = (
         f"timeout {args.timeout_ms} ms · captures {'on' if captures else 'off'} · OCR rapidocr · image templatematch · "
-        f"{args.repeats} repeats · peak RSS {peak / 2**20:.0f} MB · Python {platform.python_version()} · {platform.platform()}"
+        f"{args.repeats} repeats · 2 identical steps per run (#1 cold, #2 warm) · peak RSS {peak / 2**20:.0f} MiB (Python process, all runs) · Python {platform.python_version()} · {platform.platform()}"
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("a", encoding="utf-8") as f:
