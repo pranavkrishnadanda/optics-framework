@@ -26,8 +26,14 @@ _STOP_S = 5
 _INSPECTOR_WAIT_S = 2
 _LOG_TAIL = 2000
 # An async function with electron in scope; the first form takes an expression, the second a body that uses return.
-_EXPRESSION_JS = "(async () => {{ const electron = require('electron'); return (\n{}\n); }})()"
-_BODY_JS = "(async () => {{ const electron = require('electron');\n{}\n}})()"
+_EXPRESSION_JS = ("(async () => { const electron = require('electron'); return (\n", "\n); })()")
+_BODY_JS = ("(async () => { const electron = require('electron');\n", "\n})()")
+
+
+def _wrap_script(script: str, *, body: bool = False) -> str:
+    """Wrap user JavaScript without interpreting braces from object literals or blocks."""
+    before, after = _BODY_JS if body else _EXPRESSION_JS
+    return f"{before}{script}{after}"
 
 
 def _electron_for(path: pathlib.Path) -> pathlib.Path:
@@ -132,10 +138,10 @@ class ElectronApp:
             raise OpticsError(Code.E0501, "Execute Main Script needs websockets", hint="Install optics-framework[playwright] again.") from e
         async with connect(url, max_size=None, ping_interval=None) as inspector:
             await _call(inspector, "Runtime.enable", {})
-            expression = _EXPRESSION_JS.format(script)
+            expression = _wrap_script(script)
             compiled = await _call(inspector, "Runtime.compileScript", {"expression": expression, "sourceURL": "", "persistScript": False})
             if "exceptionDetails" in compiled:
-                expression = _BODY_JS.format(script)
+                expression = _wrap_script(script, body=True)
             result = await _call(inspector, "Runtime.evaluate", {
                 "expression": expression, "includeCommandLineAPI": True, "awaitPromise": True, "returnByValue": True,
             })
