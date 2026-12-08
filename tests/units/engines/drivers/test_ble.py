@@ -298,6 +298,24 @@ def test_launch_app_on_ios_types_only_into_the_system_search(plugged, home_works
     assert any(command[0] == "text" for command in fake.commands) == home_works
 
 
+def test_launch_app_on_ios_does_not_press_enter_when_search_results_cannot_be_read(plugged):
+    fake = plugged()
+    phone = Springboard(fake, True)
+    driver = make_driver(fake, "ios", launch=["launcher_key"])
+
+    def read():
+        rows = phone.read()
+        return None if phone.screen == "spotlight" and phone.query else rows
+
+    driver.attach_screen(read)
+    with pytest.raises(OpticsError) as raised:
+        driver.launch_app("Amazon")
+
+    assert raised.value.code == Code.E0405
+    assert ("key", "enter") not in fake.commands
+    assert phone.screen == "spotlight"
+
+
 def test_go_back_on_ios_without_a_camera_sends_cmd_bracket(plugged):
     fake = plugged()
     driver = make_driver(fake, "ios")

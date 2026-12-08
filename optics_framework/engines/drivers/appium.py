@@ -606,10 +606,9 @@ class Appium(DriverInterface):
         if activity:
             # In front before launch_app checks it, so the check never reopens the package's default activity.
             driver.execute_script("mobile: startActivity", {"intent": f"{package}/{activity}", "wait": wait})
-            if not wait:
-                self._settled_front(driver, package)
         else:
             driver.activate_app(package)
+        self._wait_until_in_front(driver, package)
 
     def apply_permissions(self) -> None:
         """Grant or revoke each configured permission for the app under test on Android; on iOS it only warns."""

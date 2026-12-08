@@ -2,6 +2,8 @@
 import pytest
 from selenium.common.exceptions import WebDriverException
 
+from optics_framework.common.error import Code, OpticsError
+from optics_framework.engines.drivers import appium as appium_module
 from tests.units.fake_appium import AppiumServer, appium_driver
 
 pytestmark = pytest.mark.white_box
@@ -24,6 +26,25 @@ def test_a_new_android_session_sets_the_permissions_before_it_opens_the_app(monk
         change("grant", CAMERA), change("revoke", "android.permission.POST_NOTIFICATIONS"),
         ("mobile: startActivity", {"intent": "in.app/.Main", "wait": True}),
     ]
+
+
+def test_a_held_permission_launch_fails_when_the_app_does_not_reach_the_front(monkeypatch):
+    monkeypatch.setattr(appium_module, "_LAUNCH_SETTLE_S", 0)
+    server = AppiumServer(
+        {"mobile: startActivity": lambda _: None, "current_package": "com.android.launcher"}
+    )
+    driver = appium_driver(
+        monkeypatch,
+        server,
+        {**ANDROID, "appium:appWaitForLaunch": False},
+        permissions={"camera": "allow"},
+    )
+
+    with pytest.raises(OpticsError) as excinfo:
+        driver.start_session()
+
+    assert excinfo.value.code is Code.E0401
+    assert "com.android.launcher" in excinfo.value.message
 
 
 def test_a_session_without_permissions_opens_the_app_itself(monkeypatch):

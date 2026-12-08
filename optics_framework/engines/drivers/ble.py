@@ -557,6 +557,9 @@ class BLEDriver(DriverInterface):
         with _mapped():
             self._type_query(name)
         search = self._read()
+        if search is None and self.platform.touch:
+            internal_logger.info(f"The camera did not read the search results after typing, so '{name}' was not opened")
+            return False
         if search is not None and len(_labels(search, name)) < SEARCH_SHOWS_NAME:
             return method == "drawer_search" and box is None and self._launched_from_search_box(search, name)
         with _mapped():
@@ -612,8 +615,8 @@ class BLEDriver(DriverInterface):
         time.sleep(APP_OPEN_S)
         after = self._read() if before is not None else None
         if not after:
-            internal_logger.info(f"Opened '{name}' with {method}; the camera did not read the screen, so the launch is not checked")
-            return True
+            internal_logger.info(f"{method} may have opened '{name}', but the camera did not read the screen, so the launch is not checked")
+            return before is None
         return not any(_near(shown, still) for shown in _labels(before, name) for still in _labels(after, name))
 
     def _read(self) -> Optional[list[dict]]:
